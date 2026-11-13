@@ -36,9 +36,9 @@ def test_command_address_unique() -> None:
 
 def test_unverified_addrs_documented() -> None:
 
-    assert CommandAddress.M39 in UNVERIFIED_ADDRS
+    assert CommandAddress.M39 not in UNVERIFIED_ADDRS
 
-    assert CommandAddress.M46 in UNVERIFIED_ADDRS
+    assert CommandAddress.M46 not in UNVERIFIED_ADDRS
 
 
 def test_m84_is_not_marked_unverified() -> None:

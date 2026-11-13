@@ -18,7 +18,7 @@ class CommandAddress:
     M14 = 0x000B
     M19 = 0x000C
     M20 = 0x000D
-    M39 = 0x000E  # xlsx 未收录，待实机确认
+    M39 = 0x0035
     M15 = 0x000F
     M17 = 0x0010
     M18 = 0x0011
@@ -57,7 +57,10 @@ class CommandAddress:
 
     # --- 屏端 0x01xx ---
     M300_WRITE = 0x0036
+    M300_READ = 0x0037
     M52 = 0x0038
+    M6 = 0x0039
+    M7 = 0x003A
     M401 = 0x0101
     M402 = 0x0102
     M405 = 0x0104
@@ -66,16 +69,12 @@ class CommandAddress:
     M200 = 0x0107
     G11 = 0x0108
     M600 = 0x0109
+    M64 = 0x010C
 
 
 # 主动上报事件子地址（非 G/M 读写表项）
 EVENT_LIMIT = 0x0030
 EVENT_COLLISION = 0x0031
 
-UNVERIFIED_ADDRS: frozenset[int] = frozenset(
-    {
-        CommandAddress.M39,
-        CommandAddress.M46,
-        CommandAddress.M47,
-    }
-)
+# 当前协议表已明确 M39/M46/M47 地址；保留常量以兼容已有导入。
+UNVERIFIED_ADDRS: frozenset[int] = frozenset()

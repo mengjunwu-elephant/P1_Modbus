@@ -15,6 +15,7 @@ from p1_modbus.models import (
     RgbColor,
 )
 from p1_modbus import modbus_rtu as pdu
+from p1_modbus.errors import ProtocolError
 
 
 class P1Client(ModbusRTU):
@@ -48,6 +49,12 @@ class P1Client(ModbusRTU):
 
     def m5_unlock(self) -> bytes:
         return self.write_p1(A.M5, b"")
+
+    def m6_move_pause(self) -> bytes:
+        return self.write_p1(A.M6, b"")
+
+    def m7_move_resume(self) -> bytes:
+        return self.write_p1(A.M7, b"")
 
     def m13_continuous_joint(self, payload6: bytes) -> bytes:
         return self.write_p1(A.M13, pdu.require_payload(payload6, 6))
@@ -88,7 +95,7 @@ class P1Client(ModbusRTU):
     def m32_clear_zero_calibration(self, joint_index: int) -> bytes:
         return self.write_p1(A.M32, pdu.encode_joint_index(joint_index))
 
-    def m34_buzzer(self, on: bool) -> bytes:
+    def m34_buzzer(self, on: bool | int) -> bytes:
         return self.write_p1(A.M34, pdu.encode_bool_u16(on))
 
     def m35_enable_end_button(self) -> bytes:
@@ -119,9 +126,33 @@ class P1Client(ModbusRTU):
         register_address: int,
         data: bytes,
     ) -> bytes:
+        if not 1 <= len(data) <= 255:
+            raise ValueError("I2C data length must be 1..255")
         payload = bytes([session_id, packet_id, slave_address]) + register_address.to_bytes(2, "big")
         payload += bytes([len(data)]) + data
         return self.write_p1(A.M300_WRITE, payload)
+
+    def m300_read_i2c(
+        self,
+        session_id: int,
+        packet_id: int,
+        slave_address: int,
+        register_address: int,
+        data_len: int,
+    ) -> bytes:
+        if not 1 <= data_len <= 255:
+            raise ValueError("I2C data length must be 1..255")
+        selector = bytes([session_id, packet_id, slave_address])
+        selector += register_address.to_bytes(2, "big") + bytes([data_len])
+        frame = self.request(pdu.build_read_pdu(A.M300_READ, b"\x06" + selector), expect_fc=pdu.FC_READ)
+        # 协议允许读失败时以 0x0036 返回错误，不能将其当成 I2C 数据。
+        address = int.from_bytes(frame[2:4], "big")
+        if address != A.M300_READ:
+            raise ProtocolError(f"M300 read failed, response={frame.hex()}")
+        payload = pdu.parse_read_payload(frame)
+        if len(payload) != data_len:
+            raise ProtocolError(f"M300 expected {data_len} data bytes, got {len(payload)}")
+        return payload
 
     def m52_read_limit_switch_state(self) -> int:
         return pdu.decode_u8(self.read_p1(A.M52))
@@ -133,7 +164,7 @@ class P1Client(ModbusRTU):
         else:
             data8 = kin.payload
         tail = pdu.kinematics_read_tail(data8)
-        return pdu.decode_i16_centideg_list(self.read_p1(A.M46, tail))
+        return pdu.decode_kinematics_result(self.read_p1(A.M46, tail), "M46")
 
     def m47_forward_solution(self, kin: KinematicsInput | PreviewPose) -> list[float]:
         strict = self.validate_limits
@@ -142,7 +173,7 @@ class P1Client(ModbusRTU):
         else:
             data8 = kin.payload
         tail = pdu.kinematics_read_tail(data8)
-        return pdu.decode_i16_centideg_list(self.read_p1(A.M47, tail))
+        return pdu.decode_kinematics_result(self.read_p1(A.M47, tail), "M47")
 
     def m84_read_pwm_status(self) -> list[int]:
         return pdu.decode_pwm_status(self.read_p1(A.M84))
@@ -150,23 +181,23 @@ class P1Client(ModbusRTU):
     def m119_read_zero_calibration_state(self) -> tuple[int, int, int, int]:
         return pdu.decode_u8_tuple4(self.read_p1(A.M119))
 
-    def m50_read_gripper_angle(self) -> int:
-        return pdu.decode_u16_be(self.read_p1(A.M50))
+    def m50_read_gripper_angle(self) -> float:
+        return pdu.decode_u16_be(self.read_p1(A.M50)) / 100.0
 
-    def m25_gripper_angle(self, angle: int, speed: int) -> bytes:
+    def m25_gripper_angle(self, angle: float | int, speed: int) -> bytes:
         return self.write_p1(A.M25, pdu.encode_gripper_angle(angle, speed))
 
     def m24_set_gripper_params(self, p: GripperParams) -> bytes:
         return self.write_p1(A.M24, p.to_wire_bytes())
 
     def m26_read_gripper_params(self, p: GripperParams) -> int:
-        tail = pdu.gripper_read_tail(p.j, p.k)
+        tail = pdu.gripper_read_tail(p.j)
         return pdu.decode_u16_be(self.read_p1(A.M26, tail))
 
     def m27_read_gripper_motion_state(self) -> int:
         return pdu.decode_u16_be(self.read_p1(A.M27))
 
-    def m28_gripper_enable(self, enable: bool) -> bytes:
+    def m28_gripper_enable(self, enable: bool | int) -> bytes:
         return self.write_p1(A.M28, pdu.encode_bool_u16(enable))
 
     def m29_gripper_zero_calibration(self) -> bytes:
@@ -189,13 +220,16 @@ class P1Client(ModbusRTU):
     def m63_read_tool_io(self) -> bytes:
         return bytes(self.read_p1(A.M63))
 
-    def m80_laser_switch(self, on: bool) -> bytes:
+    def m64_read_end_button_state(self) -> int:
+        return pdu.decode_u8(self.read_p1(A.M64))
+
+    def m80_laser_switch(self, on: bool | int) -> bytes:
         return self.write_p1(A.M80, pdu.encode_bool_u16(on))
 
     def m81_laser_pwm(self, level: int) -> bytes:
         return self.write_p1(A.M81, pdu.encode_u16_level(level))
 
-    def m82_custom_pwm_switch(self, on: bool) -> bytes:
+    def m82_custom_pwm_switch(self, on: bool | int) -> bytes:
         return self.write_p1(A.M82, pdu.encode_bool_u16(on))
 
     def m83_custom_pwm_level(self, level: int) -> bytes:

@@ -1,4 +1,4 @@
-# P1_Modbus — Python 串口库（v1.0.0）
+# P1_Modbus — Python 串口库（v1.0.3）
 
 本目录位于仓库 **`elephant-pytest`** 根下的 `P1_Modbus/`。面向 UltraArm P1（从站地址 **`0x2E`**）的 **Modbus RTU** 风格串口协议：CRC16、粘包拆帧、三层架构（ModbusRTU + CommandAddress + 业务类）。
 
@@ -6,7 +6,7 @@
 
 ---
 
-## 架构（v1.0.0）
+## 架构（v1.0.3）
 
 ```
 UltraArmP1Modbus (ultra_api.py)   — docs 命名 + 物理量校验
@@ -50,13 +50,13 @@ python -m build
 
 构建产物位于 `dist/`：
 
-- `p1_modbus-1.0.0-py3-none-any.whl`：推荐的安装包。
-- `p1_modbus-1.0.0.tar.gz`：源码发布包。
+- `p1_modbus-1.0.3-py3-none-any.whl`：推荐的安装包。
+- `p1_modbus-1.0.3.tar.gz`：源码发布包。
 
 安装刚生成的 wheel：
 
 ```bash
-python -m pip install --force-reinstall dist/p1_modbus-1.0.0-py3-none-any.whl
+python -m pip install --force-reinstall dist/p1_modbus-1.0.3-py3-none-any.whl
 ```
 
 确认当前 Python 环境使用的是已安装版本：
@@ -117,23 +117,60 @@ finally:
 
 ### xlsx「modbus协议」页 — 已实现
 
-`CommandAddress` 收录 G6/G7/G0/G1 系列、M5–M40、M50–M63、M70、M80–M84、M119、M300 写（`0x0036`）、M52（`0x0038`）、M401/M402/M405/M406、G8、M200、G11、**M600** 等（见 `p1_modbus/command_address.py`）。底层通过 ``P1Client`` 的 ``g*`` / ``m*`` 或 ``read_p1`` / ``write_p1`` 调用。
+`CommandAddress` 收录 G6/G7/G0/G1 系列、M5–M40、M50–M63、M70、M80–M84、M119、M300 读写（`0x0037` / `0x0036`）、M52（`0x0038`）、M6/M7、M64、M401/M402/M405/M406、G8、M200、G11、**M600** 等（见 `p1_modbus/command_address.py`）。底层通过 ``P1Client`` 的 ``g*`` / ``m*`` 或 ``read_p1`` / ``write_p1`` 调用。
 
-### 文档有、xlsx 未收录 — 已实现（地址待实机确认）
+### 本次协议适配
 
-| 文档 API | G/M | 候选地址 | 说明 |
-|----------|-----|----------|------|
-| `set_conveyor_stop` | M39 | `0x000E` | 0 字节写 |
-| `coord_inverse_solution` | M46 | `0x001E` | FC03 + 8B 坐标×100 |
-| `angle_correct_solution` | M47 | `0x0032` | FC03 + 8B 角度×100 |
+| API | G/M | 寄存器 | 说明 |
+|-----|-----|--------|------|
+| `move_pause()` | M6 | `0x0039` | 暂停并保留未完成运动 |
+| `move_resume()` | M7 | `0x003A` | 恢复未完成运动 |
+| `get_end_button_state()` | M64 | `0x010C` | 末端按钮：1 按下、0 松开 |
+| `get_gripper_run_status()` | M27 | `0x0024` | 夹爪运动状态 |
+| `set_conveyor_stop()` | M39 | `0x0035` | 修正旧地址 `0x000E` |
+| `set_i2c_data(...)` | M300 | 写 `0x0036` / 读 `0x0037` | `data_state=1` 写，`0` 读 |
+| `coord_inverse_solution(...)` | M46 | `0x0033` | 坐标逆解，地址已在协议表中定义 |
+| `angle_correct_solution(...)` | M47 | `0x0034` | 角度正解，地址已在协议表中定义 |
 
-请用 [`scripts/probe_missing_modbus.py`](scripts/probe_missing_modbus.py) 或抓包验证后更新 `command_address.py` 中未验证地址：
+命名参考本机 pymycobot 的 `ultraarm_p1_base.py`；暂停/恢复名称参考协议文档。
+M300 七参数顺序同 pymycobot，Modbus 的从机地址范围按协议表限制为 0..125。
 
-```bash
-cd P1_Modbus
-python scripts/probe_missing_modbus.py COM5
-# 或先 pip install -e ".[dev]" 后在任意目录 import p1_modbus
+```python
+# 七参数：session_id, package_id, data_state, data_addr,
+#         register_addr, data_len, data_value
+arm.set_i2c_data(1, 1, 1, 0x12, 0xFFFF, 2, [0x01, 0x02])  # 写，成功返回 0
+values = arm.set_i2c_data(1, 1, 0, 0x12, 0xFFFF, 2, None)  # 读，返回 list[int]
+# 旧五参数写入调用继续支持：
+arm.set_i2c_data(1, 1, 0x12, 0xFFFF, b"\x01\x02")
 ```
+
+M300 写按协议表 F54 的明确说明使用 **两字节大端长度**，数据长度支持 1..255。
+例如两字节数据的请求（不含 CRC）：`2E 10 00 36 00 08 01 01 12 FF FF 02 01 02`。
+读请求的长度仍是单字节：`2E 03 00 37 06 01 01 12 FF FF 02`。
+读失败返回 `0x0036` 或返回数据长度不符时抛出 `ProtocolError`。
+
+M25 夹爪角度发送前乘以 100，速度不缩放；M50 返回角度除以 100，返回 `float`。
+协议表中 M300 的旧单字节示例及 M25 的部分示例与字段说明矛盾，本次采用字段说明，尚需实机验证。
+
+### 正逆解异常返回
+
+M46/M47 正常结果必须为 8 字节，解析为四个数值。两字节返回值作为错误码处理，
+抛出 `ProtocolError`，异常信息保留命令、错误码和原始数据：
+M46 的 1/2/3 分别表示超限/耦合/无解；M47 的 1/2 表示超限/耦合。
+未知错误码和其他异常数据长度同样抛出 `ProtocolError`，不会返回部分坐标或角度。
+读请求返回错误寄存器 `0x00FF` 时也会抛出 `ProtocolError`。
+
+```python
+from p1_modbus import ProtocolError
+
+try:
+    angles = arm.coord_inverse_solution([170, 0, 41, 0])
+except ProtocolError as exc:
+    print(f"固件异常返回：{exc}")
+```
+
+默认参数校验仍会在发送前拦截超限输入。`validate_limits=False` 保留原有的
+int16 截断行为；例如 10000 乘以 100 后超出编码范围，发送值会改变，不能用于准确验证固件超限。
 
 ### 明确不实现
 
@@ -158,7 +195,7 @@ python scripts/probe_missing_modbus.py COM5
 | **`BaseIoOutput(pin_no, pin_status, pin_signal)`** | M60，6 字节 |
 | **`DigitalIoOutput(pin_no, pin_signal)`** | M62，4 字节 |
 | **`PreviewPose` / `KinematicsInput`** | M51/M46/M47 读请求尾 8B（×100 int16 BE） |
-| **`GripperParams(j, k, l)`** | M24/M26 |
+| **`GripperParams(j, l=0)`** | M24 写 J+L（4B）；M26 读仅 J（2B） |
 | **`ConveyorParams(payload)`** | M38 原始 10 字节（兼容） |
 
 ---
@@ -183,7 +220,9 @@ python scripts/probe_missing_modbus.py COM5
 | `get_limit_switch_state` | M52 | `int` |
 | `get_motor_enable_status` | M22 | `list[int]` |
 | `get_zero_calibration_state` | M119 | `list[int]` |
-| `get_gripper_angle` | M50 | `int` 1–100 |
+| `get_gripper_angle` | M50 | `float`，原始值除以 100 |
+| `get_gripper_run_status` | M27 | `int` |
+| `get_end_button_state` | M64 | `int`，0/1 |
 | `get_gripper_parameter(addr)` | M26 | `int` |
 | `get_all_base_io_states` | M61 | `list[int]` |
 | `get_base_io_state(pin_no)` | M61 | `int` |
@@ -203,12 +242,13 @@ python scripts/probe_missing_modbus.py COM5
 | `set_jog_angle` / `set_jog_coord` | M13/M14 | 点动 |
 | `jog_increment_angle` / `jog_increment_coord` | M19/M20 | 步进 |
 | `stop` | M15 | 急停 |
+| `move_pause` / `move_resume` | M6/M7 | 暂停 / 恢复 |
 | `collision_unlock` | M5 | 碰撞解锁 |
 | `set_joint_release` / `set_joint_enable` | M17/M18 | 放松/抱紧 |
 | `set_color` | M23 | RGB 0–255 |
 | `set_conveyor_control` | M38 | state/direction/speed/distance |
 | `set_conveyor_stop` | M39 | 传送带停止 |
-| `set_i2c_data(session_id, packet_id, slave_address, register_address, data)` | M300 写（`0x0036`） | I2C 数据长度 1..249；外层帧长度为单字节 |
+| `set_i2c_data(session_id, package_id, data_state, data_addr, register_addr, data_len, data_value)` | M300 读写（`0x0037` / `0x0036`） | 长度 1..255；写请求外层长度为双字节，读返回 `list[int]` |
 | `set_preview_mode(coords)` | M51 | 可达性；返回 0/1 |
 | `set_base_io_output` / `set_digital_io_output` | M60/M62 | 结构化 IO |
 | `set_pump_state` | M70 | 0/1/2 |
@@ -221,7 +261,7 @@ python scripts/probe_missing_modbus.py COM5
 
 **返回值**：多数 `set_*` 成功返回 **`0`**；`set_preview_mode` 不可达返回 **`1`**。超时/协议错误继承 `P1Client.request()` 异常。
 
-**范围校验**：关节角、坐标、速度 1–100、RGB/PWM/IO/传送带等 — 见 `ultra_api_limits.py`；`set_i2c_data` 的 I2C 数据长度为 1..249（外层帧长度为单字节）；超限 **`ValueError`**，不发送 Modbus。
+**范围校验**：关节角、坐标、速度 1–100、RGB/PWM/IO/传送带等 — 见 `ultra_api_limits.py`；`set_i2c_data` 的 I2C 数据长度为 1..255（写请求外层长度为双字节）；超限 **`ValueError`**，不发送 Modbus。
 
 ---
 
@@ -232,7 +272,7 @@ python scripts/probe_missing_modbus.py COM5
 - **`read_p1(addr, tail)`** / **`write_p1(addr, data)`** — P1 读写原语
 - **`g*` / `m*` / `read_*`** — 与 xlsx 一一对应的底层方法
 - **新增**：`m39_conveyor_stop`、`m46_inverse_solution`、`m47_forward_solution`、`m84_read_pwm_status`
-- **payload 修正**：`m38_conveyor(ConveyorControl)`、`m60_set_base_io(BaseIoOutput)`、`m25_gripper_angle(angle, speed)` 整型 1–100 等
+- **payload 修正**：`m38_conveyor(ConveyorControl)`、`m60_set_base_io(BaseIoOutput)`、`m25_gripper_angle(angle, speed)` 角度 1–100 乘以 100 后发送、速度不缩放；M24 仅 J+L（4B）、M26 仅 J（2B）
 
 寄存器摘要见 ``CommandAddress``（``python -c "from p1_modbus import CommandAddress; print(CommandAddress.G6)"``）。
 
@@ -261,7 +301,7 @@ pytest -q
 
 ## 对接前检查
 
-- M39/M46/M47 地址以 **实机探测** 为准。
+- M39/M46/M47 地址已对齐当前协议表；M300 双字节写长度与夹爪角度缩放尚需实机验证。
 - 运动 payload 字段顺序以 xlsx 为准；本库在 ``P1Client`` 各方法内按长度原样组帧。
 - CRC：`append_crc` / `verify_crc` 自洽；与标准 Modbus 经典向量的 **整数表示** 可能相差字节序，以本库与 P1 实机一致为准。
 

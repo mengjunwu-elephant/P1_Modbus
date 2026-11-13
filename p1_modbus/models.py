@@ -56,17 +56,18 @@ class KinematicsInput:
 
 @dataclass(frozen=True)
 class GripperParams:
-    """M24 / M26 J/K/L (16-bit BE on wire)."""
+    """M24 写 J+L；M26 读仅 J（均为 16-bit BE）。"""
 
     j: int
-    k: int
-    l: int  # noqa: E741
+    l: int = 0  # noqa: E741
 
     def to_wire_bytes(self) -> bytes:
-        return struct.pack(">HHH", self.j & 0xFFFF, self.k & 0xFFFF, self.l & 0xFFFF)
+        """M24：地址 J + 值 L（4 字节）。"""
+        return struct.pack(">HH", self.j & 0xFFFF, self.l & 0xFFFF)
 
     def to_read_selector_bytes(self) -> bytes:
-        return struct.pack(">HH", self.j & 0xFFFF, self.k & 0xFFFF)
+        """M26：仅地址 J（2 字节）。"""
+        return struct.pack(">H", self.j & 0xFFFF)
 
 
 @dataclass(frozen=True)

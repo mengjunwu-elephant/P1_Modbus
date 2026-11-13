@@ -46,7 +46,7 @@ from p1_modbus.ultra_api import UltraArmP1Modbus
 
 
 
-__version__ = "0.3.0"
+__version__ = "1.0.3"
 
 __all__ = [
 

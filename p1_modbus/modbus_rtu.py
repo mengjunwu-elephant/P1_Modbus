@@ -11,6 +11,7 @@ from typing import Callable
 import serial
 
 from p1_modbus.crc import append_crc
+from p1_modbus.command_address import CommandAddress as A
 from p1_modbus.errors import ProtocolError
 from p1_modbus.framing import SLAVE_ID, pop_first_frame
 
@@ -31,7 +32,11 @@ def build_read_pdu(addr: int, tail: bytes = b"\x00") -> bytes:
 
 def build_write_pdu(addr: int, data: bytes) -> bytes:
     ah, al = (addr >> 8) & 0xFF, addr & 0xFF
-    return bytes([SLAVE, FC_WRITE, ah, al, len(data) & 0xFF]) + data
+    # M300 写的长度字段特殊：两字节大端；其他命令仍为单字节。
+    count_size = 2 if addr == A.M300_WRITE else 1
+    if len(data) >= 1 << (8 * count_size):
+        raise ValueError("payload too large for byte-count field")
+    return bytes([SLAVE, FC_WRITE, ah, al]) + len(data).to_bytes(count_size, "big") + data
 
 
 def parse_read_payload(resp: bytes) -> bytes:
@@ -80,6 +85,24 @@ def decode_i16_centideg_list(payload: bytes) -> list[float]:
     return [x / 100.0 for x in struct.unpack(fmt, payload)]
 
 
+def decode_kinematics_result(payload: bytes, command: str) -> list[float]:
+    """M46/M47 正常返回四个 int16；短回包不能作为坐标或角度。"""
+    if len(payload) == 8:
+        return decode_i16_centideg_list(payload)
+    if len(payload) == 2:
+        code = int.from_bytes(payload, "big")
+        reasons = {1: "超限", 2: "耦合"}
+        if command == "M46":
+            reasons[3] = "无解"
+        reason = reasons.get(code, "未知错误")
+        raise ProtocolError(
+            f"{command} failed: code={code} ({reason}), payload={payload.hex(' ')}"
+        )
+    raise ProtocolError(
+        f"{command} expected 8 data bytes (4 values), got {len(payload)}: {payload.hex(' ')}"
+    )
+
+
 def decode_preview_ok(payload: bytes) -> bool:
     if len(payload) < 2:
         raise ProtocolError(f"Unexpected M51 payload: {payload.hex()}")
@@ -107,24 +130,32 @@ def centi_to_i16(value: float | int, *, strict: bool = True) -> int:
     return struct.unpack(">h", struct.pack(">H", p & 0xFFFF))[0]
 
 
-def encode_bool_u16(on: bool) -> bytes:
-    return bytes([0x00, 0x01 if on else 0x00])
+def encode_bool_u16(on: bool | int) -> bytes:
+    """开关类 u16 BE：``True/False``→1/0；整数按 ``pack_u16_be`` 原样（``-1``→``FFFF``）。"""
+    if isinstance(on, bool):
+        v = 1 if on else 0
+    else:
+        v = int(on)
+    return pack_u16_be(v)
 
 
 def encode_u8_mask(value: int) -> bytes:
-    return bytes([0x00, int(value) & 0xFF])
+    """吸泵等：u16 BE 原样（``-1``→``FFFF``）。"""
+    return pack_u16_be(value)
 
 
 def encode_u16_level(level: int) -> bytes:
-    return bytes([0x00, int(level) & 0xFF])
+    """PWM 档位等：u16 BE 原样（``-1``→``FFFF``）。"""
+    return pack_u16_be(level)
 
 
 def encode_joint_index(joint_index: int) -> bytes:
-    return bytes([0x00, int(joint_index) & 0xFF])
+    """关节索引等：u16 BE 原样（``-1``→``FFFF``）。"""
+    return pack_u16_be(joint_index)
 
 
-def encode_gripper_angle(angle: int, speed: int) -> bytes:
-    return pack_u16_be(angle) + pack_u16_be(speed)
+def encode_gripper_angle(angle: float | int, speed: int) -> bytes:
+    return pack_u16_be(int(round(angle * 100))) + pack_u16_be(speed)
 
 
 def kinematics_read_tail(data8: bytes) -> bytes:
@@ -133,8 +164,9 @@ def kinematics_read_tail(data8: bytes) -> bytes:
     return bytes([0x08]) + data8
 
 
-def gripper_read_tail(j: int, k: int) -> bytes:
-    return bytes([0x04]) + pack_u16_be(j) + pack_u16_be(k)
+def gripper_read_tail(j: int) -> bytes:
+    """M26 读请求尾：长度 0x02 + 地址 J（u16 BE）。"""
+    return bytes([0x02]) + pack_u16_be(j)
 
 
 def float_list_to_centideg_bytes(values: list[float]) -> bytes:
@@ -266,6 +298,10 @@ class ModbusRTU:
         """P1 读寄存器，返回 DATA 负载（不含地址/CRC）。"""
         pdu = build_read_pdu(addr, tail)
         frame = self.request(pdu, expect_fc=FC_READ)
+        if frame[2:4] == b"\x00\xff":
+            raise ProtocolError(
+                f"Read 0x{addr:04X} rejected: error register 0x00FF, frame={frame.hex(' ')}"
+            )
         return parse_read_payload(frame)
 
     def write_p1(self, addr: int, data: bytes) -> bytes:

@@ -4,10 +4,67 @@ import struct
 
 import pytest
 
-from p1_modbus.models import BaseIoOutput, ConveyorControl, DigitalIoOutput, PreviewPose, RgbColor
+from p1_modbus.models import BaseIoOutput, ConveyorControl, DigitalIoOutput, GripperParams, PreviewPose, RgbColor
 from p1_modbus.command_address import CommandAddress as A
 from p1_modbus.crc import append_crc
 from p1_modbus import modbus_rtu as pdu
+
+
+def test_m24_gripper_params_wire_jl_only() -> None:
+    """modbus协议：M24 DATA = J + L（4 字节），不含 K。"""
+    wire_bytes = GripperParams(5, 20).to_wire_bytes()
+    assert wire_bytes == bytes.fromhex("00050014")
+    assert pdu.build_write_pdu(A.M24, wire_bytes) == bytes.fromhex("2E1000220400050014")
+
+
+def test_m26_gripper_read_tail_j_only() -> None:
+    """modbus协议：M26 DATA = J（2 字节）。"""
+    assert GripperParams(21).to_read_selector_bytes() == bytes.fromhex("0015")
+    assert pdu.gripper_read_tail(21) == bytes.fromhex("020015")
+    assert pdu.build_read_pdu(A.M26, pdu.gripper_read_tail(2)) == bytes.fromhex(
+        "2E030023020002"
+    )
+
+
+def test_encode_bool_u16_preserves_neg1_as_ffff() -> None:
+    assert pdu.encode_bool_u16(True) == bytes.fromhex("0001")
+    assert pdu.encode_bool_u16(False) == bytes.fromhex("0000")
+    assert pdu.encode_bool_u16(0) == bytes.fromhex("0000")
+    assert pdu.encode_bool_u16(1) == bytes.fromhex("0001")
+    assert pdu.encode_bool_u16(-1) == bytes.fromhex("FFFF")
+    assert pdu.build_write_pdu(A.M28, pdu.encode_bool_u16(-1)) == bytes.fromhex(
+        "2E10002502FFFF"
+    )
+    assert pdu.build_write_pdu(A.M80, pdu.encode_bool_u16(-1)) == bytes.fromhex(
+        "2E10002C02FFFF"
+    )
+    assert pdu.build_write_pdu(A.M82, pdu.encode_bool_u16(-1)) == bytes.fromhex(
+        "2E10002E02FFFF"
+    )
+    assert pdu.build_write_pdu(A.M34, pdu.encode_bool_u16(-1)) == bytes.fromhex(
+        "2E10001702FFFF"
+    )
+
+
+def test_encode_u16_fields_preserves_neg1_as_ffff() -> None:
+    assert pdu.encode_u16_level(50) == bytes.fromhex("0032")
+    assert pdu.encode_u16_level(-1) == bytes.fromhex("FFFF")
+    assert pdu.encode_u8_mask(1) == bytes.fromhex("0001")
+    assert pdu.encode_u8_mask(-1) == bytes.fromhex("FFFF")
+    assert pdu.encode_joint_index(2) == bytes.fromhex("0002")
+    assert pdu.encode_joint_index(-1) == bytes.fromhex("FFFF")
+    assert pdu.build_write_pdu(A.M83, pdu.encode_u16_level(-1)) == bytes.fromhex(
+        "2E10002F02FFFF"
+    )
+    assert pdu.build_write_pdu(A.M81, pdu.encode_u16_level(-1)) == bytes.fromhex(
+        "2E10002D02FFFF"
+    )
+    assert pdu.build_write_pdu(A.M70, pdu.encode_u8_mask(-1)) == bytes.fromhex(
+        "2E10002702FFFF"
+    )
+    assert pdu.build_write_pdu(A.M17, pdu.encode_joint_index(-1)) == bytes.fromhex(
+        "2E10001002FFFF"
+    )
 
 
 def test_m38_conveyor_example() -> None:
@@ -68,10 +125,10 @@ def test_g1_single_joint_write_pdu_example() -> None:
     )
 
 
-def test_m300_write_pdu_matches_protocol_example() -> None:
+def test_m300_write_pdu_uses_two_byte_count_from_protocol_table() -> None:
     payload = bytes.fromhex("010112FFFF020102")
     assert pdu.build_write_pdu(A.M300_WRITE, payload) == bytes.fromhex(
-        "2E10003608010112FFFF020102"
+        "2E1000360008010112FFFF020102"
     )
 
 

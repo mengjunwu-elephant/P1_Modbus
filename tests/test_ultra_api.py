@@ -73,24 +73,26 @@ def test_set_i2c_data_sends_protocol_payload() -> None:
     sent: list[bytes] = []
     bot.request = lambda frame, expect_fc=None: sent.append(frame) or bytes.fromhex("2E1000360000")
     assert bot.set_i2c_data(1, 1, 0x12, 0xFFFF, b"\x01\x02") == 0
-    assert sent == [bytes.fromhex("2E10003608010112FFFF020102")]
+    assert sent == [bytes.fromhex("2E1000360008010112FFFF020102")]
 
 
-def test_set_i2c_data_allows_249_bytes_with_ff_outer_length() -> None:
+def test_set_i2c_data_allows_255_bytes_with_two_byte_outer_length() -> None:
     bot = UltraArmP1Modbus("COM99")
     sent: list[bytes] = []
     bot.request = lambda frame, expect_fc=None: sent.append(frame) or bytes.fromhex("2E1000360000")
-    data = bytes(range(249))
+    data = bytes(range(255))
 
     assert bot.set_i2c_data(1, 1, 0x12, 0xFFFF, data) == 0
-    assert sent[0][4] == 0xFF
+    assert sent[0][4:6] == bytes.fromhex("0105")
+    assert sent[0][11] == 255
+    assert sent[0][12:] == data
 
 
-def test_set_i2c_data_rejects_250_bytes() -> None:
+def test_set_i2c_data_rejects_256_bytes() -> None:
     bot = UltraArmP1Modbus("COM99")
 
     with pytest.raises(ValueError):
-        bot.set_i2c_data(1, 1, 0x12, 0xFFFF, bytes(250))
+        bot.set_i2c_data(1, 1, 0x12, 0xFFFF, bytes(256))
 
 
 def test_get_limit_switch_state_decodes_one_byte() -> None:

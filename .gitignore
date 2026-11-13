@@ -11,6 +11,7 @@ dist/
 test_report/
 allure-results/
 allure-report/
+docs/
 
 python_debug_*.log
 *.log

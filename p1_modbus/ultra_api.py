@@ -3,7 +3,7 @@ UltraArm P1 Modbus 高层 API。
 
 命名与参数语义对齐 ``docs/ultraArm_P1_zh.md``；底层为 ModbusRTU + CommandAddress + 直接组帧。
 
-- **get_***：返回 ``int``、``list[int]`` 或 ``list[float]``
+- **get_***：返回 ``int``、``float``、``list[int]`` 或 ``list[float]``
 - **set_***：成功返回 ``0``（超时/协议错误抛异常）
 """
 
@@ -213,9 +213,17 @@ class UltraArmP1Modbus(P1Client):
             self._v(lim.validate_joint_id, int(joint_number), allow_all=True)
         return list(self.m119_read_zero_calibration_state())
 
-    def get_gripper_angle(self) -> int:
+    def get_gripper_angle(self) -> float:
         """读取夹爪角度 1–100（M50，``0x0020``）。"""
-        return int(self.m50_read_gripper_angle())
+        return self.m50_read_gripper_angle()
+
+    def get_gripper_run_status(self) -> int:
+        """读取夹爪运动状态（M27，0x0024），命名同 pymycobot。"""
+        return int(self.m27_read_gripper_motion_state())
+
+    def get_end_button_state(self) -> int:
+        """读取末端按钮状态（M64，0x010C）：1 按下，0 松开。"""
+        return int(self.m64_read_end_button_state())
 
     def get_limit_switch_state(self) -> int:
         return int(self.m52_read_limit_switch_state())
@@ -223,7 +231,7 @@ class UltraArmP1Modbus(P1Client):
     def get_gripper_parameter(self, addr: int) -> int:
         """读取夹爪参数（M26，``0x0023``）。addr 范围 1–69。"""
         self._v(lim.validate_gripper_addr, addr)
-        return int(self.m26_read_gripper_params(GripperParams(addr, 1, 0)))
+        return int(self.m26_read_gripper_params(GripperParams(addr)))
 
     def get_all_base_io_states(self) -> list[int]:
         """读取底座 10 路 IO 状态 0–3（M61，``0x0029``）。"""
@@ -261,6 +269,9 @@ class UltraArmP1Modbus(P1Client):
 
         Args:
             coords: 长度 4 的坐标列表，范围同 ``set_coords``。
+
+        Raises:
+            ProtocolError: 固件返回超限/耦合/无解、0x00FF 或异常数据长度。
         """
         if len(coords) != 4:
             raise ValueError("coords 长度须为 4")
@@ -274,6 +285,9 @@ class UltraArmP1Modbus(P1Client):
 
         Args:
             angles: 长度 4，各关节角范围见 ``set_angle``。
+
+        Raises:
+            ProtocolError: 固件返回超限/耦合、0x00FF 或异常数据长度。
         """
         self._v(lim.validate_joint_angles, angles)
         kin = KinematicsInput(tuple(float(a) for a in angles))
@@ -390,6 +404,14 @@ class UltraArmP1Modbus(P1Client):
         """停止运动（M15，``0x000F``）。"""
         return _write_ok(self.m15_estop())
 
+    def move_pause(self) -> int:
+        """暂停运动，保留规划缓冲和未完成运动块（M6，0x0039）。"""
+        return _write_ok(self.m6_move_pause())
+
+    def move_resume(self) -> int:
+        """从未完成块的剩余距离恢复运动（M7，0x003A）。"""
+        return _write_ok(self.m7_move_resume())
+
     def set_joint_release(self, joint_id: int = 0) -> int:
         """放松关节（M17，``0x0010``）。joint_id 0–4（0=全部）。"""
         self._v(lim.validate_joint_id, joint_id, allow_all=True)
@@ -445,8 +467,10 @@ class UltraArmP1Modbus(P1Client):
         self._v(lim._in_range, "joint_index", joint_index, *lim.ZERO_CALIB_CLEAR_RANGE)
         return _write_ok(self.m32_clear_zero_calibration(joint_index))
 
-    def set_buzzer(self, on: bool) -> int:
-        """蜂鸣器（M34，``0x0017``）。"""
+    def set_buzzer(self, on: bool | int) -> int:
+        """蜂鸣器（M34，``0x0017``）。校验开启时仅 0/1；关闭时可原样下发（如 ``-1``→``FFFF``）。"""
+        if not isinstance(on, bool):
+            self._v(lim._in_range, "on", int(on), 0, 1)
         return _write_ok(self.m34_buzzer(on))
 
     def set_end_button_enable(self) -> int:
@@ -473,7 +497,7 @@ class UltraArmP1Modbus(P1Client):
         return _write_ok(self.m38_conveyor(ctrl))
 
     def set_conveyor_stop(self) -> int:
-        """传送带停止（M39，``0x000E``，地址待实机确认）。"""
+        """传送带停止（M39，``0x0035``）。"""
         return _write_ok(self.m39_conveyor_stop())
 
     def set_preview_mode(self, coords: Sequence[float | int]) -> int:
@@ -495,7 +519,7 @@ class UltraArmP1Modbus(P1Client):
         """清除错误状态（M40，``0x001C``）。"""
         return _write_ok(self.m40_clear_errors())
 
-    def set_gripper_angle(self, gripper_angle: int, gripper_speed: int) -> int:
+    def set_gripper_angle(self, gripper_angle: float | int, gripper_speed: int) -> int:
         """设置夹爪角度 1–100 与速度 1–100（M25）。"""
         self._v(lim.validate_gripper_angle, gripper_angle)
         self._v(lim.validate_gripper_speed, gripper_speed)
@@ -505,12 +529,12 @@ class UltraArmP1Modbus(P1Client):
         """设置夹爪参数（M24）。addr 1–69，值 0–65535。"""
         self._v(lim.validate_gripper_addr, addr)
         self._v(lim.validate_gripper_param_value, parameter_value)
-        return _write_ok(self.m24_set_gripper_params(GripperParams(addr, 1, parameter_value)))
+        return _write_ok(self.m24_set_gripper_params(GripperParams(addr, parameter_value)))
 
     def set_gripper_enable_status(self, state: int) -> int:
-        """夹爪使能 0/1（M28）。"""
+        """夹爪使能 0/1（M28）。校验关闭时按 u16 BE 原样下发（``-1``→``FFFF``）。"""
         self._v(lim._in_range, "state", state, 0, 1)
-        return _write_ok(self.m28_gripper_enable(bool(state)))
+        return _write_ok(self.m28_gripper_enable(state))
 
     def set_gripper_zero(self) -> int:
         """夹爪零位校准（M29）。"""
@@ -524,18 +548,79 @@ class UltraArmP1Modbus(P1Client):
     def set_i2c_data(
         self,
         session_id: int,
-        packet_id: int,
-        slave_address: int,
-        register_address: int,
-        data: bytes,
-    ) -> int:
-        raw = bytes(data)
+        package_id: int | None = None,
+        data_state: int | None = None,
+        data_addr: int | None = None,
+        register_addr: int | str | bytes | None = None,
+        data_len: int | str | None = None,
+        data_value: int | Sequence[int] | bytes | str | None = None,
+        **legacy,
+    ) -> int | list[int]:
+        """M300，命名和七参数顺序同 pymycobot。
+
+        data_state=0 读，返回 list[int]；=1 写，成功返回 0。
+        session_id/package_id: 0..255，data_addr: 0..125，
+        register_addr: 0..65535，data_len: 1..255。
+        字符串寄存器、长度和数据按十六进制解析。
+        兼容原五参数写法 (session_id, packet_id, slave_address,
+        register_address, data) 及其关键字写法。
+        """
+        if legacy:
+            old_values = dict(zip(
+                ("packet_id", "slave_address", "register_address", "data"),
+                (package_id, data_state, data_addr, register_addr),
+            ))
+            if set(legacy) - old_values.keys() or data_len is not None or data_value is not None:
+                raise TypeError("Use either the seven-argument API or the legacy five-argument API")
+            for name, value in legacy.items():
+                if old_values[name] is not None:
+                    raise TypeError(f"Multiple values for {name}")
+                old_values[name] = value
+            if any(value is None for value in old_values.values()):
+                raise TypeError("Missing legacy I2C parameters")
+            package_id = old_values["packet_id"]
+            data_addr = old_values["slave_address"]
+            register_addr = old_values["register_address"]
+            data_value = old_values["data"]
+            data_state = 1
+            data_len = len(data_value)
+        elif data_len is None and data_value is None and isinstance(register_addr, (bytes, bytearray, list, tuple)):
+            # 旧五参数位置调用在新签名中的映射。
+            data_value, register_addr, data_addr = register_addr, data_addr, data_state
+            data_state, data_len = 1, len(data_value)
+        if isinstance(register_addr, str):
+            register_addr = int(register_addr, 16)
+        if isinstance(data_len, str):
+            data_len = int(data_len, 16)
+        if None in (package_id, data_state, data_addr, register_addr, data_len):
+            raise TypeError("Missing I2C parameters")
+        if data_state not in (0, 1):
+            raise ValueError("data_state must be 0 (read) or 1 (write)")
+        self._validate_i2c_selector(session_id, package_id, data_addr, register_addr, data_len)
+        if data_state == 0:
+            if data_value is not None and data_value != [] and data_value != b"":
+                raise ValueError("I2C read does not accept write data; use None")
+            return list(self.m300_read_i2c(session_id, package_id, data_addr, register_addr, data_len))
+        if data_value is None:
+            raise ValueError("I2C write requires data_value")
+        if isinstance(data_value, str):
+            raw = bytes.fromhex(data_value)
+        elif isinstance(data_value, int):
+            raw = bytes([data_value])
+        else:
+            raw = bytes(data_value)
+        if len(raw) != data_len:
+            raise ValueError("data_len must match the write data length")
+        return _write_ok(self.m300_write_i2c(session_id, package_id, data_addr, register_addr, raw))
+
+    def _validate_i2c_selector(self, session_id, package_id, data_addr, register_addr, data_len) -> None:
         self._v(lim._in_range, "session_id", session_id, 0, 255)
-        self._v(lim._in_range, "packet_id", packet_id, 0, 255)
-        self._v(lim._in_range, "slave_address", slave_address, 0, 125)
-        self._v(lim._in_range, "register_address", register_address, 0, 65535)
-        self._v(lim._in_range, "data length", len(raw), 1, 249)
-        return _write_ok(self.m300_write_i2c(session_id, packet_id, slave_address, register_address, raw))
+        self._v(lim._in_range, "package_id", package_id, 0, 255)
+        self._v(lim._in_range, "data_addr", data_addr, 0, 125)
+        self._v(lim._in_range, "register_addr", register_addr, 0, 65535)
+        # 长度决定帧结构，即使关闭物理范围校验也必须有效。
+        if not isinstance(data_len, int) or not 1 <= data_len <= 255:
+            raise ValueError("I2C data_len must be an integer in 1..255")
 
     def set_base_io_output(self, pin_no: int, pin_status: int, pin_signal: int) -> int:
         """底座 IO 输出（M60）。pin 1–10；模式 0 入/1 出；电平 0/1。"""
@@ -551,9 +636,9 @@ class UltraArmP1Modbus(P1Client):
         return _write_ok(self.m62_set_tool_io(DigitalIoOutput(pin_no, pin_signal)))
 
     def set_pwm_laser_mode(self, state: int) -> int:
-        """激光 PWM 开关 0/1（M80）。"""
+        """激光 PWM 开关 0/1（M80）。校验关闭时按 u16 BE 原样下发。"""
         self._v(lim.validate_pwm_mode, state)
-        return _write_ok(self.m80_laser_switch(bool(state)))
+        return _write_ok(self.m80_laser_switch(state))
 
     def set_pwm_laser(self, p_value: int) -> int:
         """激光 PWM 档位 0–255（M81）。"""
@@ -561,9 +646,9 @@ class UltraArmP1Modbus(P1Client):
         return _write_ok(self.m81_laser_pwm(p_value))
 
     def set_pwm_custom_mode(self, state: int) -> int:
-        """自定义 PWM 开关 0/1（M82）。"""
+        """自定义 PWM 开关 0/1（M82）。校验关闭时按 u16 BE 原样下发。"""
         self._v(lim.validate_pwm_mode, state)
-        return _write_ok(self.m82_custom_pwm_switch(bool(state)))
+        return _write_ok(self.m82_custom_pwm_switch(state))
 
     def set_pwm_custom(self, p_value: int) -> int:
         """自定义 PWM 档位 0–255（M83）。"""
